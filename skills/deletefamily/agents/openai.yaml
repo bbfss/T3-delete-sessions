@@ -1,0 +1,6 @@
+interface:
+  display_name: "deletefamily"
+  short_description: "先删除全部后代，最后删除当前会话"
+  default_prompt: "$deletefamily"
+policy:
+  allow_implicit_invocation: false

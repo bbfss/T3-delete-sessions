@@ -24,10 +24,7 @@ T3 Code 自带的右键删除（`thread.delete`）只是在本地 SQLite 里打�
 | 命令 | 作用 |
 | :--- | :--- |
 | **`/deletechilds`** (`$deletechilds`) | **最常用**：彻底删除当前会话的所有本机/跨机子孙会话，**保留当前会话** |
-| **`/deletefamily`** (`$deletefamily`) | 彻底删除**当前会话 + 所有子孙会话**（后台脱离秒级自删） |
-| **`/deletefathers`** (`$deletefathers`) | **只保留当前子树**，彻底删除上面的所有父辈祖先与旁支 |
-| **`/deleteorphans`** (`$deleteorphans`) | 扫描并彻底清理本机无父节点的**孤儿会话**（自动保护跨设备远端父节点） |
-| **`/archivechilds`** / **`/archivefamily`** / **`/archivefathers`** / **`/archiveorphans`** | 与上面 4 个删除命令一一对应，但**只归档隐藏（移入 T3 Archive），不删底层文件，可恢复** |
+| **`/deletefamily`** (`$deletefamily`) | 先清远端后代，再清本地后代，最后由独立进程删除当前会话 |
 
 ### 安装配置（MCP）
 
@@ -68,10 +65,7 @@ T3 Code's built-in right-click delete (`thread.delete`) only marks a single SQLi
 | Command | What It Does |
 | :--- | :--- |
 | **`/deletechilds`** (`$deletechilds`) | **Most used**: Deletes all local & remote descendants while **keeping the current session** |
-| **`/deletefamily`** (`$deletefamily`) | Deletes **the current session + all descendants** via a detached background worker |
-| **`/deletefathers`** (`$deletefathers`) | **Keeps only the current subtree**, deleting all ancestors and sibling branches |
-| **`/deleteorphans`** (`$deleteorphans`) | Scans and deletes verified local **orphan sessions** (protects cross-device remote parents) |
-| **`/archivechilds`** / **`/archivefamily`** / **`/archivefathers`** / **`/archiveorphans`** | Same 4 scopes as above, but **archives to T3 Archive** (recoverable, preserves files) |
+| **`/deletefamily`** (`$deletefamily`) | Deletes remote descendants first, then local descendants, then the current session via a detached worker |
 
 ### Setup (MCP)
 
