@@ -499,11 +499,11 @@ export async function callTool(
     return {
       target,
       ...preview,
+      ...scheduled,
       status:
         schedAction === "archive"
           ? "scheduled_detached_archive"
           : "scheduled_detached_delete",
-      ...scheduled,
     };
   }
 

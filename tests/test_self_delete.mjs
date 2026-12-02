@@ -3,6 +3,7 @@ import { realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { executeStep, planCleanup } from "../src/family.js";
 import { runDetachedWorker, spawnDetachedSelfDelete } from "../src/self-delete.js";
 import { callTool, parseCliArgs } from "../src/server.js";
 import { normalizeDbPath, withDatabase } from "../src/sqlite.js";
@@ -597,5 +598,152 @@ test("v1.9.4 runDetachedWorker waits on orchestration_v2_projection_runs active 
     assert.deepEqual(sleeps, [50, 300]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("v1.9.5 real spawnDetachedSelfDelete receipt from executeStep unlocks delete_subsessions and schedule_delete_family without clobbering status", async () => {
+  const macFixture = createSelfDeleteFixture();
+  const winRoot = realpathSync(mkdtempSync(join(os.tmpdir(), "t3-self-del-win-")));
+  mkdirSync(join(winRoot, "userdata"), { recursive: true });
+  const winDb = normalizeDbPath(join(winRoot, "userdata", "statev2.sqlite"));
+  writeFileSync(winDb, "");
+  writeFileSync(join(winRoot, "userdata", "environment-id"), "env-win\n", "utf8");
+  const stateDir = join(winRoot, "cleanup-state");
+
+  try {
+    // 1. Remote Windows SQLite has 1 delegated child 'rem-win-1' and the cleanup worker 'worker-win-1'
+    withDatabase(winDb, { readOnly: false }, (conn) => {
+      conn.exec(`
+        CREATE TABLE orchestration_v2_projection_threads(
+          thread_id TEXT PRIMARY KEY,
+          title TEXT,
+          default_provider TEXT,
+          created_at TEXT,
+          updated_at TEXT,
+          archived_at TEXT,
+          deleted_at TEXT,
+          payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_provider_threads(
+          thread_id TEXT,
+          payload_json TEXT
+        );
+        INSERT INTO orchestration_v2_projection_threads VALUES ('rem-win-1', 'Remote Child', 'codex', 'now', 'now', NULL, NULL, '{}');
+        INSERT INTO orchestration_v2_projection_threads VALUES ('worker-win-1', 'Cleanup Worker', 'antigravity', 'now', 'now', NULL, NULL, '{}');
+      `);
+    });
+
+    // 2. Mac coordinator SQLite records both rem-win-1 and worker-win-1 as remoteChildren
+    writeFileSync(join(macFixture.root, "userdata", "environment-id"), "env-mac\n", "utf8");
+    withDatabase(macFixture.db, { readOnly: false }, (conn) => {
+      conn.exec(`
+        ALTER TABLE orchestration_v2_projection_subagents ADD COLUMN payload_json TEXT;
+        CREATE TABLE orchestration_v2_projection_provider_threads(
+          thread_id TEXT,
+          payload_json TEXT
+        );
+      `);
+      const insSub = conn.prepare(
+        "INSERT INTO orchestration_v2_projection_subagents (thread_id, child_thread_id, payload_json) VALUES (?, NULL, ?)"
+      );
+      insSub.run("root-1", JSON.stringify({ remoteChild: { environmentId: "env-win", threadId: "rem-win-1" } }));
+      insSub.run("root-1", JSON.stringify({ remoteChild: { environmentId: "env-win", threadId: "worker-win-1" } }));
+    });
+
+    const plan = planCleanup(
+      {
+        nodes: [
+          { nodeId: "root-1", parentNodeId: null, t3: { environmentId: "env-mac", threadId: "root-1" } },
+          { nodeId: "remote:env-win:rem-win-1", parentNodeId: "root-1", t3: { environmentId: "env-win", threadId: "rem-win-1" } },
+        ],
+      },
+      "root-1",
+      "env-mac",
+      "root-1"
+    );
+
+    const realSpawnNoExec = (payload) =>
+      spawnDetachedSelfDelete(payload, {
+        platform: "darwin",
+        stateBaseDir: stateDir,
+        spawnFn: () => ({ pid: 42424, unref() {} }),
+      });
+
+    // 3. Execute real remote cleanup step -> real spawnDetachedSelfDelete populates workerSelfCleanup
+    const stepReceipt = await executeStep(
+      plan,
+      "remote:env-win:rem-win-1",
+      [],
+      { db: winDb, t3Url: "http://127.0.0.1:3773" },
+      "worker-win-1",
+      false,
+      {
+        dispatchFn: async ({ commands }) => {
+          withDatabase(winDb, { readOnly: false }, (conn) => {
+            for (const cmd of commands) {
+              if (cmd.type === "thread.delete") {
+                conn
+                  .prepare("UPDATE orchestration_v2_projection_threads SET deleted_at = 'now' WHERE thread_id = ?")
+                  .run(cmd.threadId);
+              }
+            }
+          });
+        },
+        spawnSelfDeleteFn: realSpawnNoExec,
+      }
+    );
+
+    assert.equal(stepReceipt.status, "deleted");
+    assert.equal(stepReceipt.workerSelfCleanup.status, "scheduled");
+    assert.equal(stepReceipt.workerSelfCleanup.thread_id, "worker-win-1");
+    assert.equal(stepReceipt.workerSelfCleanup.pid, 42424);
+
+    // 4. Pass the verbatim stepReceipt to coordinator delete_subsessions -> must NOT block!
+    const subRes = await callTool(
+      "delete_subsessions",
+      {
+        target_host: os.hostname(),
+        db_path: macFixture.db,
+        thread_id: "root-1",
+        remote_receipts: [stepReceipt],
+        dry_run: false,
+      },
+      { db: macFixture.db, t3Url: "http://127.0.0.1:3773" },
+      {
+        dispatchFn: async ({ commands }) => {
+          withDatabase(macFixture.db, { readOnly: false }, (conn) => {
+            for (const cmd of commands) {
+              if (cmd.type === "thread.delete") {
+                conn
+                  .prepare("UPDATE orchestration_v2_projection_threads SET deleted_at = 'now' WHERE thread_id = ?")
+                  .run(cmd.threadId);
+              }
+            }
+          });
+        },
+      }
+    );
+    assert.equal(subRes.status, "completed");
+    assert.equal(subRes.parentDeleted, false);
+
+    // 5. Pass the verbatim stepReceipt to schedule_delete_family -> must return scheduled_detached_delete (not 'scheduled')!
+    const schedRes = await callTool(
+      "schedule_delete_family",
+      {
+        target_host: os.hostname(),
+        db_path: macFixture.db,
+        thread_id: "root-1",
+        remote_receipts: [stepReceipt],
+        dry_run: false,
+      },
+      { db: macFixture.db, t3Url: "http://127.0.0.1:3773" },
+      { spawnSelfDeleteFn: realSpawnNoExec }
+    );
+    assert.equal(schedRes.status, "scheduled_detached_delete");
+    assert.equal(schedRes.thread_id, "root-1");
+    assert.equal(schedRes.pid, 42424);
+  } finally {
+    rmSync(macFixture.root, { recursive: true, force: true });
+    rmSync(winRoot, { recursive: true, force: true });
   }
 });

@@ -150,7 +150,9 @@ export function spawnDetachedSelfDelete(
   });
 
   return {
+    status: "scheduled",
     action,
+    thread_id: payload.thread_id,
     receipt_path: receiptPath,
     job_path: jobPath,
     pid,

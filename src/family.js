@@ -415,7 +415,7 @@ export async function executeStep(
     ];
 
     try {
-      stepResult.workerSelfCleanup = spawnSelfDeleteFn({
+      const scheduledSelfCleanup = spawnSelfDeleteFn({
         action: modeAction,
         target_host: os.hostname(),
         db_path: dbPath,
@@ -427,6 +427,11 @@ export async function executeStep(
         extra_scratch_thread_ids: envTargetThreadIds,
         config: { db: dbPath, t3Url, t3Cli },
       });
+      stepResult.workerSelfCleanup = {
+        status: "scheduled",
+        thread_id: workerThreadId,
+        ...scheduledSelfCleanup,
+      };
     } catch (err) {
       stepResult.workerSelfCleanupError = String(err?.message || err);
     }
