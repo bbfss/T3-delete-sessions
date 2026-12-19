@@ -114,12 +114,14 @@ export function spawnDetachedSelfDelete(
   const jobPath = join(dir, `job-${hash}-${stamp}.json`);
 
   const delayMs = payload.delay_ms ?? 1500;
+  const maxActiveWaitMs = Math.max(0, Number(payload.max_active_wait_ms ?? 180000));
   const postSettleDelayMs = Math.max(0, Number(payload.post_settle_delay_ms ?? 0));
   const initialReceipt = {
     status: "scheduled",
     action,
     scheduledAt: new Date(stamp).toISOString(),
     delayMs,
+    maxActiveWaitMs,
     ...(postSettleDelayMs > 0 ? { postSettleDelayMs } : {}),
     target_host: payload.target_host,
     db_path: payload.db_path,
@@ -131,6 +133,7 @@ export function spawnDetachedSelfDelete(
     ...payload,
     action,
     delay_ms: delayMs,
+    max_active_wait_ms: maxActiveWaitMs,
     ...(postSettleDelayMs > 0 ? { post_settle_delay_ms: postSettleDelayMs } : {}),
     receipt_path: receiptPath,
   });
@@ -299,7 +302,10 @@ const TERMINAL_RUN_STATUSES = new Set([
   "failed",
 ]);
 
-function hasActiveProviderTurn(dbPath, threadId) {
+const TRANSIENT_SQLITE_LOCK_RE =
+  /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked/i;
+
+export function hasActiveProviderTurn(dbPath, threadId) {
   if (!dbPath || !existsSync(dbPath)) return false;
   try {
     return withDatabase(dbPath, { readOnly: true }, (db) => {
@@ -353,7 +359,10 @@ function hasActiveProviderTurn(dbPath, threadId) {
         return status && status !== "idle" && status !== "not_loaded";
       });
     });
-  } catch {
+  } catch (err) {
+    if (TRANSIENT_SQLITE_LOCK_RE.test(String(err?.message || err))) {
+      return true;
+    }
     return false;
   }
 }
@@ -364,6 +373,7 @@ export async function runDetachedWorker(
   {
     sleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     sweepExtraScratchFn = null,
+    hasActiveTurnFn = hasActiveProviderTurn,
   } = {}
 ) {
   try {
@@ -384,8 +394,17 @@ export async function runDetachedWorker(
     await sleepFn(delayMs);
   }
 
-  for (let i = 0; i < 80 && hasActiveProviderTurn(job.db_path, job.thread_id); i += 1) {
-    await sleepFn(300);
+  const pollIntervalMs = 300;
+  const maxActiveWaitMs = Math.max(0, Number(job.max_active_wait_ms ?? 180000));
+  const maxPolls = Math.ceil(maxActiveWaitMs / pollIntervalMs);
+  let activeWaitTimedOut = false;
+  let polls = 0;
+  while (polls < maxPolls && hasActiveTurnFn(job.db_path, job.thread_id)) {
+    await sleepFn(pollIntervalMs);
+    polls += 1;
+  }
+  if (polls >= maxPolls && maxPolls > 0 && hasActiveTurnFn(job.db_path, job.thread_id)) {
+    activeWaitTimedOut = true;
   }
   const postSettleDelayMs = Math.max(0, Number(job.post_settle_delay_ms ?? 0));
   if (postSettleDelayMs > 0) {
@@ -434,6 +453,7 @@ export async function runDetachedWorker(
       childrenArchived:
         action === "archive" && Array.isArray(result.children) ? result.children.length : 0,
       result,
+      ...(activeWaitTimedOut ? { activeWaitTimedOut: true } : {}),
       ...(extraScratchSweep ? { extraScratchSweep } : {}),
     };
     writeJsonAtomic(job.receipt_path, receipt);

@@ -34,9 +34,7 @@ export function openDatabase(dbPath, { readOnly = false } = {}) {
     throw new Error(`Database not found at ${dbPath}`);
   }
   const db = new DatabaseSync(dbPath, { readOnly });
-  if (!readOnly) {
-    db.exec("PRAGMA busy_timeout = 5000");
-  }
+  db.exec("PRAGMA busy_timeout = 5000");
   return db;
 }
 

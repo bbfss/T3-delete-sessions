@@ -449,7 +449,7 @@ test("executeStep schedules worker self-cleanup via local SQLite check even when
 });
 
 
-test("executeStep sets default post_settle_delay_ms=4500 on remote worker self-cleanup to avoid race with parent delegate fetch", async (t) => {
+test("executeStep sets default post_settle_delay_ms=15000 and max_active_wait_ms=180000 on remote worker self-cleanup to avoid race with reasoning workers and parent delegate fetch", async (t) => {
   const env = makeTempEnv("vps");
   t.after(env.cleanup);
 
@@ -499,5 +499,6 @@ test("executeStep sets default post_settle_delay_ms=4500 on remote worker self-c
   });
   assert.equal(res.status, "deleted");
   assert.equal(spawned.length, 1);
-  assert.equal(spawned[0].post_settle_delay_ms, 4500);
+  assert.equal(spawned[0].post_settle_delay_ms, 15000);
+  assert.equal(spawned[0].max_active_wait_ms, 180000);
 });

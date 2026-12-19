@@ -6,7 +6,7 @@ import test from "node:test";
 import { executeStep, planCleanup } from "../src/family.js";
 import { runDetachedWorker, spawnDetachedSelfDelete } from "../src/self-delete.js";
 import { callTool, parseCliArgs } from "../src/server.js";
-import { normalizeDbPath, withDatabase } from "../src/sqlite.js";
+import { normalizeDbPath, openDatabase, withDatabase } from "../src/sqlite.js";
 
 function createSelfDeleteFixture() {
   const root = realpathSync(mkdtempSync(join(os.tmpdir(), "t3-self-del-")));
@@ -745,5 +745,93 @@ test("v1.9.5 real spawnDetachedSelfDelete receipt from executeStep unlocks delet
   } finally {
     rmSync(macFixture.root, { recursive: true, force: true });
     rmSync(winRoot, { recursive: true, force: true });
+  }
+});
+
+test("v1.9.6 runDetachedWorker waits beyond 24s up to max_active_wait_ms for slow reasoning workers and sets busy_timeout on readOnly DB", async () => {
+  const { root, db } = createSelfDeleteFixture();
+  try {
+    const roDb = openDatabase(db, { readOnly: true });
+    try {
+      const row = roDb.prepare("PRAGMA busy_timeout").get();
+      assert.equal(row.timeout, 5000);
+    } finally {
+      roDb.close();
+    }
+
+    const jobPath = join(root, "job-long-turn.json");
+    const receiptPath = join(root, "receipt-long-turn.json");
+    writeFileSync(
+      jobPath,
+      JSON.stringify({
+        action: "delete",
+        target_host: os.hostname(),
+        db_path: db,
+        thread_id: "root-1",
+        delay_ms: 100,
+        max_active_wait_ms: 180000,
+        post_settle_delay_ms: 15000,
+        receipt_path: receiptPath,
+        config: { db, t3Url: "http://127.0.0.1:3773" },
+      }),
+      "utf8"
+    );
+
+    let checks = 0;
+    const sleeps = [];
+    const receipt = await runDetachedWorker(
+      jobPath,
+      async () => ({ status: "completed", native: { complete: true } }),
+      {
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+        },
+        hasActiveTurnFn: () => {
+          checks += 1;
+          return checks <= 95;
+        },
+      }
+    );
+
+    assert.equal(receipt.status, "completed");
+    assert.equal(receipt.activeWaitTimedOut, undefined);
+    assert.equal(checks, 96);
+    assert.equal(sleeps[0], 100);
+    assert.equal(sleeps.filter((ms) => ms === 300).length, 95);
+    assert.equal(sleeps.at(-1), 15000);
+
+    const jobTimeoutPath = join(root, "job-timeout.json");
+    const receiptTimeoutPath = join(root, "receipt-timeout.json");
+    writeFileSync(
+      jobTimeoutPath,
+      JSON.stringify({
+        action: "delete",
+        target_host: os.hostname(),
+        db_path: db,
+        thread_id: "root-1",
+        delay_ms: 0,
+        max_active_wait_ms: 900,
+        post_settle_delay_ms: 0,
+        receipt_path: receiptTimeoutPath,
+        config: { db, t3Url: "http://127.0.0.1:3773" },
+      }),
+      "utf8"
+    );
+    const timeoutSleeps = [];
+    const timeoutReceipt = await runDetachedWorker(
+      jobTimeoutPath,
+      async () => ({ status: "completed", native: { complete: true } }),
+      {
+        sleepFn: async (ms) => {
+          timeoutSleeps.push(ms);
+        },
+        hasActiveTurnFn: () => true,
+      }
+    );
+    assert.equal(timeoutReceipt.status, "completed");
+    assert.equal(timeoutReceipt.activeWaitTimedOut, true);
+    assert.deepEqual(timeoutSleeps, [300, 300, 300]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

@@ -190,7 +190,8 @@ export async function executeStep(
     confirmRemoveGitWorktrees = false,
     selfCleanupWorker = true,
     delayMs = 2500,
-    postSettleDelayMs = 4500,
+    maxActiveWaitMs = 180000,
+    postSettleDelayMs = 15000,
     spawnSelfDeleteFn = spawnDetachedSelfDelete,
   } = {}
 ) {
@@ -421,6 +422,7 @@ export async function executeStep(
         db_path: dbPath,
         thread_id: workerThreadId,
         delay_ms: delayMs,
+        max_active_wait_ms: maxActiveWaitMs,
         post_settle_delay_ms: postSettleDelayMs,
         confirm_remove_git_worktrees: confirmRemoveGitWorktrees,
         remote_receipts: [],
