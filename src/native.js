@@ -176,10 +176,18 @@ export function nativeEndpoints(dbPath, ids) {
         const endpoint = { threadId, provider, nativeId };
         if (worktreePath) endpoint.worktreePath = worktreePath;
         if (provider === "antigravity" && protectedAntigravityNativeIds.size > 0) {
-          endpoint.protectedNativeIds = [...protectedAntigravityNativeIds];
+          Object.defineProperty(endpoint, "protectedNativeIds", {
+            value: [...protectedAntigravityNativeIds],
+            enumerable: false,
+            configurable: true,
+          });
         }
         if (provider === "codex" && protectedCodexNativeIds.size > 0) {
-          endpoint.protectedNativeIds = [...protectedCodexNativeIds];
+          Object.defineProperty(endpoint, "protectedNativeIds", {
+            value: [...protectedCodexNativeIds],
+            enumerable: false,
+            configurable: true,
+          });
         }
 
         if (!nativeId) {

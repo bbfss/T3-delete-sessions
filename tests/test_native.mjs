@@ -293,3 +293,66 @@ test("Codex storage purge covers state_*.sqlite, sqlite/codex.db catalog, sessio
   }
 });
 
+test("v1.9.7 protectedNativeIds stays non-enumerable in JSON receipts while still protecting live sessions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "t3-native-compact-"));
+  const dbPath = join(dir, "statev2.sqlite");
+  try {
+    writeFileSync(dbPath, "");
+    withDatabase(dbPath, { readOnly: false }, (db) => {
+      db.exec(`
+        CREATE TABLE orchestration_v2_projection_threads(
+          thread_id TEXT,
+          deleted_at TEXT,
+          payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_provider_threads(
+          thread_id TEXT,
+          provider TEXT,
+          payload_json TEXT
+        );
+      `);
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, NULL, ?)").run(
+        "t-del",
+        JSON.stringify({ activeProviderThreadId: "pt-del" })
+      );
+      db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, NULL, ?)").run(
+        "t-live",
+        JSON.stringify({ activeProviderThreadId: "pt-live" })
+      );
+      db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, 'antigravity', ?)").run(
+        "t-del",
+        JSON.stringify({
+          driver: "antigravity",
+          nativeThreadRef: { driver: "antigravity", nativeId: "conv-del", strength: "strong" },
+        })
+      );
+      db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, 'antigravity', ?)").run(
+        "t-live",
+        JSON.stringify({
+          driver: "antigravity",
+          nativeThreadRef: { driver: "antigravity", nativeId: "conv-live", strength: "strong" },
+        })
+      );
+    });
+
+    const eps = nativeEndpoints(dbPath, ["t-del"]);
+    assert.equal(eps.length, 1);
+    assert.deepEqual(eps[0].protectedNativeIds, ["conv-live"]);
+    assert.equal(JSON.stringify(eps).includes("protectedNativeIds"), false);
+
+    let receivedProtected = null;
+    const deleted = await deleteNativeEndpoints(eps, {
+      dbPath,
+      antigravityDelete: async (_id, opts) => {
+        receivedProtected = opts.protectedNativeIds;
+        return { status: "deleted", verification: "mock" };
+      },
+    });
+    assert.deepEqual(receivedProtected, ["conv-live"]);
+    assert.equal(deleted.complete, true);
+    assert.equal(JSON.stringify(deleted).includes("protectedNativeIds"), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
